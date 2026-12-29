@@ -1,0 +1,111 @@
+// The C library: Black Hole for programs that are not Burxt. Built with `burxt build --library`
+// (Burxt's A10.0), declared for C in c/blackhole.h.
+//
+// **Memory is the caller's.** Every byte the answer occupies is in a buffer the caller passes, with
+// its capacity; nothing is returned that the caller must free. Inside a call the library holds a
+// copy of the input and what the file's own declaration allows, and `memory_limit` (in bytes) caps
+// that declaration before anything is decoded, exactly as `blackhole unpack --memory` does.
+//
+// **Failure** returns 0, and `burxt_last_error()` (`bh_last_error()` in the header) returns why; it
+// returns NULL after a call that succeeded, so an empty output (size 0) is told from a refusal by
+// asking. A refusal is written to standard error inside the call and comes back as that message;
+// the host keeps running.
+use "std/blackhole.bx";
+use "std/result.bx";
+
+// Ends this call with `why` as its error. Inside an exported call `exit` returns to the C caller.
+function bh_c_fail(why: String) -> Int touches input {
+    print_error(why);
+    exit(1);
+    return 0;
+}
+
+// The caller's bytes, copied in: `n` of them at `p`. A NULL pointer is accepted only with n = 0.
+function bh_c_bytes(p: CPointer, n: Int) -> [u8] touches input {
+    let mutable none: [u8] = [];
+    if n < 0 {
+        let _f: Int = bh_c_fail("a length is never negative; this one is " + to_string(n));
+    }
+    if n == 0 {
+        return none;
+    }
+    if c_is_null(p) {
+        let _g: Int = bh_c_fail("the pointer is NULL but the length is " + to_string(n));
+    }
+    return c_bytes_at(p, n);
+}
+
+// Every check `bh_unpack` makes before decoding, and nothing decoded: the size the file opens to.
+// Call it first to size the output buffer.
+export "bh_unpack_size" function bh_c_unpack_size(file: CPointer, n: Int, memory_limit: Int) -> Int touches input {
+    let bytes: [u8] = bh_c_bytes(file, n);
+    match bh_read_recipe(bytes, memory_limit) {
+        Error(why) => { return bh_c_fail(why); }
+        Ok(recipe) => { return recipe.size; }
+    }
+}
+
+// The memory limit, in bytes, this file needs to be opened: what to pass as `memory_limit` if you
+// trust it. Every other check is made.
+export "bh_unpack_memory" function bh_c_unpack_memory(file: CPointer, n: Int) -> Int touches input {
+    let bytes: [u8] = bh_c_bytes(file, n);
+    match bh_read_recipe(bytes, 9223372036854775800) {
+        Error(why) => { return bh_c_fail(why); }
+        Ok(_recipe) => {
+            // The declared memory is the second varint of the header, and every check above passed.
+            let mutable c: BhCursor = BhCursor { at: 6, broken: false };
+            let _size: Int = bh_get_varint(c, bytes);
+            return bh_get_varint(c, bytes) * 8;
+        }
+    }
+}
+
+// Opens the file into `out` (at least `capacity` bytes), refusing it before decoding if it declares
+// more memory than `memory_limit` bytes allow, or opens to more than `capacity`. Answers how many
+// bytes it wrote. Opens every mode, as `blackhole unpack` does.
+export "bh_unpack" function bh_c_unpack(file: CPointer, n: Int, out: CPointer, capacity: Int, memory_limit: Int) -> Int touches input {
+    let bytes: [u8] = bh_c_bytes(file, n);
+    match bh_read_recipe(bytes, memory_limit) {
+        Error(why) => { return bh_c_fail(why); }
+        Ok(recipe) => {
+            if recipe.size > capacity {
+                return bh_c_fail("the file opens to " + to_string(recipe.size) + " bytes but the buffer holds "
+                        + to_string(capacity) + ": call bh_unpack_size first and pass a buffer that large");
+            }
+            match bh_open_recipe(bytes, recipe) {
+                Error(why) => { return bh_c_fail(why); }
+                Ok(made) => {
+                    if len(made) == 0 { return 0; }
+                    if c_is_null(out) { return bh_c_fail("the output pointer is NULL"); }
+                    return c_bytes_to(out, made);
+                }
+            }
+        }
+    }
+}
+
+// The most `bh_pack` can write for `n` input bytes: a packed file is never larger than its input
+// stored as it is, plus a header of at most 64 bytes.
+export "bh_pack_bound" function bh_c_pack_bound(n: Int) -> Int touches input {
+    if n < 0 {
+        return bh_c_fail("a length is never negative; this one is " + to_string(n));
+    }
+    return n + 64;
+}
+
+// Packs `n` bytes into `out` (at least `capacity` bytes; `bh_pack_bound(n)` is always enough).
+// `mode` is 0 fast, 1 dense, 2 max. Answers how many bytes it wrote. The packer decodes its own
+// file before answering.
+export "bh_pack" function bh_c_pack(data: CPointer, n: Int, mode: Int, out: CPointer, capacity: Int) -> Int touches input {
+    if mode < 0 || mode > 2 {
+        return bh_c_fail("the mode is 0 (fast), 1 (dense) or 2 (max); this one is " + to_string(mode));
+    }
+    let bytes: [u8] = bh_c_bytes(data, n);
+    let packed: [u8] = blackhole_pack(bytes, mode);
+    if len(packed) > capacity {
+        return bh_c_fail("the packed file is " + to_string(len(packed)) + " bytes but the buffer holds "
+                + to_string(capacity) + ": pass a buffer of bh_pack_bound(n) bytes");
+    }
+    if c_is_null(out) { return bh_c_fail("the output pointer is NULL"); }
+    return c_bytes_to(out, packed);
+}

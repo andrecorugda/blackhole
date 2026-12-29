@@ -15,7 +15,7 @@ There are three ways to use it:
 | **`js/`** | the decoder in WebAssembly, plus a JavaScript wrapper with no dependencies, for browsers and node (Deno untested) | 63,481 + 6,624 bytes; 18,701 + 2,689 gzipped |
 | **`vendor/blackhole.bx`** | the library itself, for Burxt programs | |
 
-There is no C library yet. [Why](#c) is at the end.
+A C library is on the `c-library` branch, Linux only. See [C](#c) at the end.
 
 The format is specified in [FORMAT.md](FORMAT.md), format version 1, frozen. Someone who had read
 only that document wrote a working decoder from it (see [What was tested](#what-was-tested)).
@@ -191,13 +191,52 @@ predict context 4, or any copy parameters except `lc 2, lp 0, pb 0`.
 
 ## C
 
-There is no C library, because Burxt can't yet export a plain C interface. A Burxt object file
-names its functions `bx.<name>`, which isn't a C identifier. Every object also defines `main`, and
-the runtime only sets itself up inside that `main`. A failed check inside Burxt ends the process.
-A library that a C program links would need four things from the language: export names, a build
-mode with no `main`, an initialisation entry point, and failures returned as values. Those are
-being raised in Burxt itself, rather than worked around here.
+On this branch (`c-library`), and only on Linux: `c/blackhole.h` declares five functions over the
+decoder and packer, built from `src/c.bx` with `burxt build --library` (Burxt's spec A10.0). That
+feature is on Burxt's develop branch and not yet in a release (the first will be 1.14.0), so
+building it needs a compiler built from Burxt develop.
 
+```sh
+BURXT=/path/to/burxt-develop scripts/build-c.sh --test   # dist/c/blackhole.o, libblackhole.a, blackhole.h
+cc -O2 your.c -Ldist/c -lblackhole -lpthread
+```
+
+```c
+#include "blackhole.h"
+
+int64_t size = bh_unpack_size(file, n, 256 << 20);         /* every check, nothing decoded */
+if (bh_last_error()) { /* refused: bh_last_error() says why */ }
+unsigned char *out = malloc(size ? size : 1);
+bh_unpack(file, n, out, size, 256 << 20);                  /* bytes written, or 0 and an error */
+
+int64_t cap = bh_pack_bound(len);                          /* len + 64 */
+int64_t packed = bh_pack(data, len, BH_FAST, buf, cap);
+```
+
+- **Memory is the caller's.** Every answer goes into a buffer the caller passes, with its capacity.
+  Nothing is returned for the caller to free. `memory_limit` refuses a file before decoding, as
+  `--memory` does, and `bh_unpack_memory` says what limit a file needs.
+- **Failure returns 0**, and `bh_last_error()` gives the message. After a success it returns NULL,
+  which is how an empty output is told apart from a refusal. A refusal, a damaged file or a runtime
+  error inside Burxt returns to the caller, and the host keeps running.
+- `c/test.c` links the library from plain C, with no Burxt `main`. It packs five files in all three
+  modes, and requires each fast file to be byte-identical to the tool's and every file to open to
+  its original. It also checks the refusals: a limit one byte too small, a buffer one byte too
+  small, every 97th byte damaged, NULL with a length, and a file that isn't Black Hole.
+
+**Measured on 2026-12-29, and not fixed here: memory taken by some calls is not given back.**
+
+| what the host does | resident memory after 1, then 20 calls |
+|---|---|
+| unpacks a fast 923 KB file | +3.9 MB, then +3.9 MB (flat) |
+| unpacks a dense 91 KB file | +13 MB, then +13 MB (flat) |
+| unpacks a max 91 KB file | +59 MB, then +1.0 GB (about 50 MB a call) |
+| refuses a damaged fast file, every other call | +0.5 MB, then +37 MB after 200 calls |
+
+The same growth shows up in a ten-line Burxt library that allocates a 3-million-element array in an
+exported call, with nothing from Black Hole in it. So it is Burxt's runtime, not this library, and
+it is being raised there. Until then: a long-running host should open max files in a separate
+process. Fast and dense files are safe to open in a loop.
 ## Licence
 
 Black Hole is dual-licensed under the MIT licence ([LICENSE-MIT](LICENSE-MIT)) and the Apache
