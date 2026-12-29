@@ -1,0 +1,19 @@
+<!DOCTYPE html>
+<html lang="en">
+<meta charset="utf-8">
+<title>Black Hole in a page</title>
+<!-- Serve this folder over http (for example `python3 -m http.server` in js/), then open
+     example.html. It unpacks example.txt.bh with blackhole.wasm and shows the text. -->
+<pre id="out">unpacking…</pre>
+<script type="module">
+  import blackhole from "./blackhole.mjs";
+  const out = document.getElementById("out");
+  try {
+    const packed = new Uint8Array(await (await fetch("example.txt.bh")).arrayBuffer());
+    const bytes = await blackhole.unpack(packed, { memoryLimit: 64 * 1024 * 1024 });
+    out.textContent = `${packed.length} bytes became ${bytes.length}:\n\n` + new TextDecoder().decode(bytes);
+  } catch (refused) {
+    out.textContent = String(refused);
+  }
+</script>
+</html>

@@ -1,0 +1,307 @@
+// `blackhole`: pack, unpack and describe Black Hole (`.bh`) files from the command line.
+//
+//     blackhole pack [--fast | --dense | --max] <in> <out>
+//     blackhole unpack [--memory <bytes>] <in> <out>
+//     blackhole info <file>
+//
+// Every decision is made in `std/blackhole.bx`, the library pinned from Burxt into vendor/; this
+// file reads arguments, reads and writes files, and turns the library's answers into exit codes:
+//
+//     0  done
+//     1  the file was refused: not a Black Hole file, damaged, or over the memory limit
+//     2  the command line was wrong
+//     3  a file could not be read or written
+//
+// `unpack` and `info` use `blackhole_unpack_any`, the decoder that opens every mode and block; a
+// browser uses `blackhole_unpack`, the small one, through js/blackhole.mjs.
+use "std/blackhole.bx";
+use "std/files.bx";
+use "std/os.bx";
+use "std/option.bx";
+use "std/string.bx";
+use "pin.bx";
+
+const VERSION: String = "0.1.0";
+const USAGE: String = "usage:\n  blackhole pack [--fast | --dense | --max] <in> <out>\n  blackhole unpack [--memory <bytes>] <in> <out>\n  blackhole info <file>\n  blackhole --version";
+// 2 GiB of real memory unless the caller says otherwise: enough for every fast and dense file up to
+// a few hundred megabytes, and for max files of a few megabytes.
+const DEFAULT_MEMORY: Int = 2147483648;
+
+function fail(code: Int, message: String) -> Int touches input {
+    print_error("blackhole: " + message);
+    exit(code);
+    return code;
+}
+
+// The file's bytes, or the exit with advice when it cannot be read.
+function read_all(path: String) -> [u8] touches files, input {
+    let mutable data: [u8] = [];
+    if file_is_directory(path) {
+        let _d: Int = fail(3, path + " is a directory; name a file");
+    }
+    match file_read_bytes(path) {
+        None => { let _f: Int = fail(3, "cannot read " + path + ": check that it exists and that you may read it"); }
+        Some(raw) => {
+            let _room: Int = reserve(data, len(raw));
+            for b in raw { push(data, b); }
+        }
+    }
+    return data;
+}
+
+// Writes `bytes` to `path` and reads back the size the filesystem holds: a short write (a full disk,
+// a quota) is reported, never taken for success.
+function write_all(path: String, bytes: [u8]) -> Int touches files, input {
+    // Opened first, appending so nothing is lost yet: a path that cannot be written is advice here,
+    // not a runtime error inside the write.
+    let probe: CPointer = fopen(path, "a");
+    if c_is_null(probe) {
+        return fail(3, "cannot write " + path + ": check that its directory exists and that you may write there");
+    }
+    let _shut: Int = fclose(probe);
+    let mutable wide: [Int] = [];
+    let _room: Int = reserve(wide, len(bytes));
+    for b in bytes { push(wide, b); }
+    let wrote: Int = write_bytes(path, wide);
+    let mutable held: Int = -1;
+    match file_size(path) {
+        None => { }
+        Some(n) => { held = n; }
+    }
+    if wrote != len(bytes) || held != len(bytes) {
+        return fail(3, "could not write all " + to_string(len(bytes)) + " bytes to " + path
+                + " (the file holds " + to_string(held) + "): check the disk space and that you may write there");
+    }
+    return 0;
+}
+
+// A byte count: digits, optionally followed by K, M or G (powers of 1024).
+function parse_bytes(text: String) -> Int touches input {
+    let n: Int = len(text);
+    let mutable scale: Int = 1;
+    let mutable digits: Int = n;
+    if n > 0 {
+        let last: Int = byte_at(text, n - 1);
+        if last == 75 || last == 107 { scale = 1024; digits = n - 1; }
+        if last == 77 || last == 109 { scale = 1048576; digits = n - 1; }
+        if last == 71 || last == 103 { scale = 1073741824; digits = n - 1; }
+    }
+    if digits < 1 || digits > 12 {
+        return fail(2, "--memory takes a number of bytes, such as 512M or 4G; got \"" + text + "\"");
+    }
+    let mutable value: Int = 0;
+    let mutable i: Int = 0;
+    while i < digits {
+        let c: Int = byte_at(text, i);
+        if c < 48 || c > 57 {
+            return fail(2, "--memory takes a number of bytes, such as 512M or 4G; got \"" + text + "\"");
+        }
+        value = value * 10 + (c - 48);
+        i += 1;
+    }
+    return value * scale;
+}
+
+function mode_name(mode: Int) -> String {
+    if mode == BH_FAST { return "fast"; }
+    if mode == BH_DENSE { return "dense"; }
+    if mode == BH_MAX { return "max"; }
+    return "unknown (" + to_string(mode) + ")";
+}
+
+function pack(arguments: [String]) -> Int touches files, input {
+    let mutable mode: Int = BH_FAST;
+    let mutable paths: [String] = [];
+    let mutable chosen: Int = 0;
+    for a in arguments {
+        if a == "--fast" { mode = BH_FAST; chosen += 1; }
+        else if a == "--dense" { mode = BH_DENSE; chosen += 1; }
+        else if a == "--max" { mode = BH_MAX; chosen += 1; }
+        else if string_starts_with(a, "-") && a != "-" {
+            return fail(2, "pack does not know " + a + "; its modes are --fast (the default), --dense and --max\n" + USAGE);
+        } else { push(paths, a); }
+    }
+    if chosen > 1 {
+        return fail(2, "pack takes one mode; choose one of --fast, --dense and --max");
+    }
+    if len(paths) != 2 {
+        return fail(2, "pack needs an input file and an output file\n" + USAGE);
+    }
+    let data: [u8] = read_all(paths[0]);
+    let packed: [u8] = blackhole_pack(data, mode);
+    let _w: Int = write_all(paths[1], packed);
+    print("packed " + paths[0] + " (" + to_string(len(data)) + " bytes) to " + paths[1] + " ("
+            + to_string(len(packed)) + " bytes, " + mode_name(packed[5]) + ")");
+    return 0;
+}
+
+// The library's refusal, with what a person can do about it.
+function advice(why: String) -> String {
+    if string_contains(why, "the limit given is") {
+        return why + "\n  this file needs more memory than allowed: pass --memory with a larger number of bytes, such as --memory 8G, if you trust it";
+    }
+    if string_contains(why, "not a Black Hole file") {
+        return why + "\n  check that this is the file you meant: a Black Hole file starts with the bytes BKHL";
+    }
+    if string_contains(why, "damaged") || string_contains(why, "ends") || string_contains(why, "add up") {
+        return why + "\n  the file was cut short or changed after it was written: fetch or copy it again";
+    }
+    return why;
+}
+
+function unpack(arguments: [String]) -> Int touches files, input {
+    let mutable memory: Int = DEFAULT_MEMORY;
+    let mutable paths: [String] = [];
+    let mutable i: Int = 0;
+    while i < len(arguments) {
+        let a: String = arguments[i];
+        if a == "--memory" {
+            if i + 1 >= len(arguments) {
+                return fail(2, "--memory needs a number of bytes after it, such as --memory 4G");
+            }
+            memory = parse_bytes(arguments[i + 1]);
+            i += 1;
+        } else if string_starts_with(a, "-") && a != "-" {
+            return fail(2, "unpack does not know " + a + "; its one option is --memory <bytes>\n" + USAGE);
+        } else {
+            push(paths, a);
+        }
+        i += 1;
+    }
+    if len(paths) != 2 {
+        return fail(2, "unpack needs an input file and an output file\n" + USAGE);
+    }
+    let file: [u8] = read_all(paths[0]);
+    match blackhole_unpack_any(file, memory) {
+        Error(why) => { return fail(1, paths[0] + " was refused: " + advice(why)); }
+        Ok(bytes) => {
+            let _w: Int = write_all(paths[1], bytes);
+            print("unpacked " + paths[0] + " (" + to_string(len(file)) + " bytes) to " + paths[1] + " ("
+                    + to_string(len(bytes)) + " bytes)");
+        }
+    }
+    return 0;
+}
+
+function block_text(recipe: BhRecipe, v: Int) -> String {
+    let b: Int = recipe.blocks[v];
+    let p: [Int] = recipe.params;
+    let at: Int = 8 * v;
+    if b == 0 { return "stored"; }
+    if b == 1 {
+        return "copy (lc " + to_string(p[at]) + ", lp " + to_string(p[at + 1]) + ", pb " + to_string(p[at + 2])
+                + ", literal model " + to_string(p[at + 3]) + ", order-2 bits " + to_string(p[at + 4]) + ")";
+    }
+    if b == 2 {
+        return "predict (table bits " + to_string(p[at]) + ", contexts " + to_string(p[at + 1]) + ", rate "
+                + to_string(p[at + 2]) + ", limit " + to_string(p[at + 3]) + ", repeat length " + to_string(p[at + 4])
+                + ", repeat bits " + to_string(p[at + 5]) + ", refinement " + to_string(p[at + 6]) + ", flags "
+                + to_string(p[at + 7]) + ")";
+    }
+    if p[at] == 1 { return "join, tagged"; }
+    return "join";
+}
+
+function source_text(recipe: BhRecipe, id: Int) -> String {
+    if id < recipe.stored { return "stream " + to_string(id); }
+    return "node " + to_string(id - recipe.stored);
+}
+
+// Everything the header and recipe say, after every check `unpack` makes before decoding; nothing
+// is decoded, so the CRC is not verified here.
+function info(arguments: [String]) -> Int touches files, input {
+    if len(arguments) != 1 {
+        return fail(2, "info needs one file\n" + USAGE);
+    }
+    let path: String = arguments[0];
+    let file: [u8] = read_all(path);
+    // The largest limit the check accepts, so info describes any well-formed file.
+    match bh_read_recipe(file, 9223372036854775800) {
+        Error(why) => { return fail(1, path + " was refused: " + advice(why)); }
+        Ok(recipe) => {
+            let mutable c: BhCursor = BhCursor { at: 6, broken: false };
+            let _size: Int = bh_get_varint(c, file);
+            let memory: Int = bh_get_varint(c, file);
+            let at: Int = len(file) - 4;
+            let crc: Int = file[at] + 256 * file[at + 1] + 65536 * file[at + 2] + 16777216 * file[at + 3];
+            print(path + ": Black Hole format version " + to_string(file[4]) + ", mode " + mode_name(file[5]));
+            print("  file:            " + to_string(len(file)) + " bytes");
+            print("  opens to:        " + to_string(recipe.size) + " bytes");
+            print("  declared memory: " + to_string(memory) + " units; charged at 8 bytes each, it opens with --memory "
+                    + to_string(memory * 8) + " or more");
+            print("  CRC-32:          " + to_string(crc));
+            let mutable total: Int = 0;
+            for s in recipe.stream_sizes { total += s; }
+            print("  stored streams:  " + to_string(recipe.stored) + ", " + to_string(total) + " bytes");
+            let mutable v: Int = 0;
+            while v < recipe.nodes {
+                let mutable reads: String = "";
+                let mutable e: Int = 0;
+                while e < recipe.in_n[v] {
+                    if e > 0 { reads = reads + ", "; }
+                    reads = reads + source_text(recipe, recipe.inputs[recipe.in_at[v] + e]);
+                    e += 1;
+                }
+                print("  node " + to_string(v) + ": " + block_text(recipe, v) + ", reads " + reads + ", writes "
+                        + to_string(recipe.sizes[v]) + " bytes");
+                v += 1;
+            }
+            let mutable small: String = "yes";
+            match blackhole_unpack_check_small(file) {
+                None => { }
+                Some(why) => { small = "no: " + why; }
+            }
+            print("  opens in a browser (blackhole_unpack): " + small);
+            print("  every check before decoding passed; run `blackhole unpack` to decode it and verify the CRC");
+        }
+    }
+    return 0;
+}
+
+// Whether the small decoder accepts this file's mode and blocks: `None` if it does, or the reason.
+function blackhole_unpack_check_small(file: [u8]) -> Option<String> {
+    if file[5] == BH_MAX {
+        return Option.Some("a max file; the browser decoder opens fast and dense files");
+    }
+    match bh_read_recipe(file, 9223372036854775800) {
+        Error(why) => { return Option.Some(why); }
+        Ok(recipe) => {
+            let mutable v: Int = 0;
+            while v < recipe.nodes {
+                if recipe.blocks[v] == 2 {
+                    return Option.Some("node " + to_string(v) + " is a predict block");
+                }
+                if recipe.blocks[v] == 3 && (recipe.params[8 * v] != 1) {
+                    return Option.Some("node " + to_string(v) + " is an untagged join");
+                }
+                if recipe.in_n[v] != 1 {
+                    return Option.Some("node " + to_string(v) + " reads more than one stream");
+                }
+                v += 1;
+            }
+        }
+    }
+    return Option.None;
+}
+
+let arguments: [String] = os_args();
+if len(arguments) == 0 {
+    let _u: Int = fail(2, "say what to do\n" + USAGE);
+}
+let command: String = arguments[0];
+let mutable rest: [String] = [];
+let mutable k: Int = 1;
+while k < len(arguments) { push(rest, arguments[k]); k += 1; }
+if command == "pack" {
+    let _p: Int = pack(rest);
+} else if command == "unpack" {
+    let _q: Int = unpack(rest);
+} else if command == "info" {
+    let _i: Int = info(rest);
+} else if command == "--version" || command == "version" {
+    print("blackhole " + VERSION + " (" + BH_PINNED + ")");
+} else if command == "--help" || command == "help" || command == "-h" {
+    print(USAGE);
+} else {
+    let _x: Int = fail(2, "there is no command \"" + command + "\"\n" + USAGE);
+}
