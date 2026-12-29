@@ -1,0 +1,59 @@
+# On a v* tag: build the Linux x86-64 tool from the pinned release, run every check, and attach the
+# tool and the browser decoder to a GitHub release with their SHA-256 sums. macOS and Windows tools
+# are not built here: they have not been built or tested in CI yet, so none is published.
+name: Release
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  BURXT_VERSION: "1.13.0"
+  RUST_LLD_TOOLCHAIN: "1.97.1"
+
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Burxt from its GitHub release, checked against SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base="https://github.com/andrecorugda/burxt/releases/download/v$BURXT_VERSION"
+          tarball="burxt-$BURXT_VERSION-linux-x86_64.tar.gz"
+          curl -fsSLO "$base/$tarball"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep " $tarball\$" SHA256SUMS | sha256sum -c -
+          tar xzf "$tarball"
+          echo "$RUNNER_TEMP/burxt-$BURXT_VERSION-linux-x86_64" >> "$GITHUB_PATH"
+
+      - name: Install the wasm linker
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_LLD_TOOLCHAIN" --profile minimal
+          echo "BH_LLD=$(rustc +"$RUST_LLD_TOOLCHAIN" --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld" >> "$GITHUB_ENV"
+
+      - name: Check, build and test
+        run: |
+          set -euo pipefail
+          tag="$(sed -n 's/^burxt-tag //p' PIN)"
+          git clone --quiet --depth 1 --branch "$tag" https://github.com/andrecorugda/burxt "$RUNNER_TEMP/burxt-src"
+          scripts/pin.sh "$RUNNER_TEMP/burxt-src" --check
+          scripts/build.sh --check
+          scripts/build.sh
+          git diff --exit-code
+          tests/roundtrip.sh
+
+      - name: Attach to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir release
+          cp dist/blackhole-linux-x86_64 js/blackhole.wasm js/blackhole.mjs release/
+          (cd release && sha256sum * > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" release/* --title "Black Hole ${GITHUB_REF_NAME#v}" --generate-notes

@@ -1,0 +1,204 @@
+# Black Hole
+
+Black Hole is a lossless compressor written in [Burxt](https://github.com/andrecorugda/burxt). Its
+decoder checks a file completely before it writes a byte of output. The file declares how much
+memory it will need, and the decoder refuses it if that is over your limit. Every reference stays
+inside its bounds, and the output's CRC-32 has to match. A damaged or hostile file is refused, and
+the refusal names the rule it broke. It can't make the decoder read out of bounds or use more memory
+than it declared.
+
+There are three ways to use it:
+
+| | what | size |
+|---|---|---|
+| **`blackhole`** | a command-line tool: pack, unpack, describe | 206,648 bytes (Linux x86-64) |
+| **`js/`** | the decoder in WebAssembly, plus a JavaScript wrapper with no dependencies, for browsers and node (Deno untested) | 63,481 + 6,624 bytes; 18,701 + 2,689 gzipped |
+| **`vendor/blackhole.bx`** | the library itself, for Burxt programs | |
+
+There is no C library yet. [Why](#c) is at the end.
+
+The format is specified in [FORMAT.md](FORMAT.md), format version 1, frozen. Someone who had read
+only that document wrote a working decoder from it (see [What was tested](#what-was-tested)).
+
+## Where it wins, and where it doesn't
+
+These numbers come from `node tests/compare.mjs <files>`, on an Intel Core Ultra 7 155H laptop
+(WSL2, node 20.20), on 2026-12-29. The files are in this repository, so you can run the same
+command and check them. Sizes are in bytes. Times are the median decode in node, after warm-up.
+
+| file | bytes | gzip -9 | brotli -q11 | bh fast | bh dense | bh max¹ | brotli ms | bh fast ms |
+|---|---|---|---|---|---|---|---|---|
+| `LICENSE-APACHE` | 11,358 | 3,928 | **3,056** | 3,860 | 3,753 | 3,072 | 0.07 | 2.29 |
+| `vendor/string.bx` | 90,897 | 27,220 | 23,086 | 24,753 | 24,082 | **19,123** | 0.30 | 4.16 |
+| `vendor/blackhole.bx` | 196,254 | 42,446 | 34,416 | 35,421 | 34,639 | **26,481** | 0.48 | 5.92 |
+| `js/blackhole.wasm` | 63,481 | 18,992 | 15,178 | 14,484 | 14,058 | **12,675** | 0.20 | 3.61 |
+
+¹ Only the native tool opens max files, not the browser decoder. Packing max is slow and needs a
+lot of memory: `vendor/blackhole.bx` took 17.7 s and 2.2 GB to pack, and 0.62 s to unpack. Packing
+fast took 0.32 s, and unpacking it was too quick for `time` to measure.
+
+A larger module also ran through the same script. That file is not in this repository: it is
+comet's `web/playground.wasm`, 923,125 bytes. Brotli -q11 gives 154,124 bytes, Black Hole fast
+132,873 and dense 129,907. Decode takes 2.25 ms with brotli and 30.65 ms with Black Hole fast.
+
+**Where brotli wins:**
+
+- **Text, in the browser.** On every text file above, brotli -q11 is smaller than Black Hole fast or
+  dense, the two modes a browser can open. Brotli also decodes 12 to 33 times faster, inside the
+  browser, with no decoder to download.
+- **Small files.** On an 11 KB file, brotli is 19% smaller than dense. Even max is no smaller than
+  brotli there.
+- **Fast connections.** Black Hole decodes in JavaScript's WebAssembly, not natively, so a smaller
+  file helps only when the bytes it saves take longer to download than the extra decode time. For
+  the 923 KB module above, fast saves 21,251 bytes and costs about 28 ms more to decode:
+  21,251 × 8 bits ÷ 0.028 s ≈ 6 Mbit/s. On connections slower than that, Black Hole arrives first;
+  on faster ones, brotli does. On a first visit the page must also download the decoder (18,701
+  bytes gzipped) and compile it, which cancels most of the saving.
+
+**Where Black Hole wins:**
+
+- **WebAssembly modules**: 4.6% to 14% smaller than brotli -q11 in fast mode. The packer parses
+  the module and splits it into streams; the decoder knows no format. It only follows the tags the
+  packer wrote (FORMAT.md §10.2).
+- **Source code with the native tool**: max is 17% to 23% smaller than brotli -q11 on the two Burxt
+  files above.
+- **Untrusted input**: every file is checked before decoding, and the memory limit is yours to set.
+
+## Install
+
+The command-line tool for Linux x86-64 is `dist/blackhole-linux-x86_64` (built by
+`scripts/build.sh`). Copy it onto your PATH as `blackhole`.
+
+**Other systems.** Black Hole is plain Burxt, so the tool builds anywhere Burxt runs. Install Burxt
+1.13.0 or later ([Linux, macOS, Windows](https://burxt-lang.org/install/)), then, in this
+repository:
+
+```sh
+BURXT_LIB="$PWD/vendor" burxt build src/cli.bx -o blackhole      # blackhole.exe on Windows
+```
+
+Only Linux x86-64 has been built and tested so far. The macOS and Windows builds are untested, and
+this repository ships no binaries for them. `scripts/build.sh` needs bash and avoids GNU-only
+tools, but has only been run on Linux; the single command above needs nothing but Burxt.
+
+**JavaScript.** Copy `js/blackhole.mjs` and `js/blackhole.wasm` into one folder. The wrapper finds
+the decoder beside itself.
+
+## Use
+
+### Command line
+
+```
+blackhole pack [--fast | --dense | --max] <in> <out>
+blackhole unpack [--memory <bytes>] <in> <out>
+blackhole info <file>
+```
+
+- `pack`: fast is the default. Dense is 2% to 3% smaller and decodes about three times slower
+  (`vendor/blackhole.bx`: 5.7 ms fast, 18.7 ms dense, in node). Max is much smaller on text, but the browser decoder can't open it (see the
+  footnote under the table).
+- `unpack`: the default limit is 2 GiB of memory. `--memory 512M` (or `K`, `G`) changes it.
+  Over-limit files are refused before anything is decoded.
+- `info`: prints the mode, the sizes, the declared memory and what it costs, every node and its
+  block, and whether a browser can open the file. It decodes nothing.
+
+Exit codes: `0` done, `1` the file was refused, `2` the command line was wrong, `3` a file couldn't
+be read or written. A refusal says what to do next:
+
+```
+$ blackhole unpack --memory 1M page.bh page
+blackhole: page.bh was refused: the file declares 2909654 bytes of memory, which costs 23277232 here; the limit given is 1048576
+  this file needs more memory than allowed: pass --memory with a larger number of bytes, such as --memory 8G, if you trust it
+```
+
+### JavaScript
+
+```js
+import blackhole from "./blackhole.mjs";
+const bytes = await blackhole.unpack(packed, { memoryLimit: 256 * 1024 * 1024 });
+```
+
+`packed` can be a `Uint8Array`, an `ArrayBuffer`, or a URL to fetch. If the file is refused, the
+promise is rejected with the decoder's reason. The wrapper only moves bytes in and out. Every check
+and every step of decoding runs inside `blackhole.wasm`, which is Burxt compiled to WebAssembly.
+
+Serve `js/` over HTTP and open `js/example.html` to see the 19-line example page. It unpacks
+`example.txt.bh` and shows the text.
+
+`js/blackhole.wasm` is the same decoder the comet playground ships. Comet's own build script
+(`blackhole/build.bx`), run on the library pinned here, writes these exact bytes.
+
+### Burxt
+
+```burxt
+use "std/blackhole.bx";
+
+let packed: [u8] = blackhole_pack(data, BH_FAST);              // BH_DENSE, BH_MAX
+match blackhole_unpack_any(packed, 268435456) {                // limit in bytes
+    Ok(bytes) => { ... }
+    Error(why) => { print_error(why); }
+}
+```
+
+`blackhole_unpack` is the small decoder that the browser build uses (fast and dense files only), and
+`blackhole_unpack_any` opens everything. The library has shipped with Burxt itself since 1.9.0.
+`vendor/` is a pinned copy of it, not a fork.
+
+## How this repository relates to Burxt
+
+`lib/blackhole.bx` in Burxt is the only source of Black Hole. This repository never edits it:
+
+- `scripts/pin.sh <burxt checkout> <tag>` copies the library and its imports from that release tag
+  into `vendor/`, and writes `PIN` with the tag, its commit and each file's SHA-256. It refuses
+  anything that is not a release tag.
+- `scripts/pin.sh <burxt checkout> --check` refuses if `vendor/` is not exactly what `PIN` names, or
+  if the tag now points at a different commit.
+- `scripts/build.sh` refuses to build unless `vendor/` matches `PIN`.
+- `scripts/build.sh --check` refuses if the committed `js/blackhole.wasm` or `js/example.txt.bh`
+  differ from what the sources build.
+
+A change to Black Hole is made in Burxt, released there, then pinned here again.
+
+The current pin is Burxt `v1.13.0` (commit `aa191ea9`). `blackhole --version` prints it.
+
+## What was tested
+
+CI (`.github/workflows/ci.yml`) installs Burxt from its GitHub release, checked against the
+release's `SHA256SUMS`. It runs `scripts/pin.sh --check` against Burxt at the pinned tag,
+`scripts/build.sh --check`, and the round trip below. The release workflow
+(`.github/workflows/release.yml`) does the same on a `v*` tag, then attaches the Linux tool, the
+decoder and the wrapper, with their SHA-256 sums. It builds no macOS or Windows tool, since neither
+has been built in CI yet.
+
+The decoder's bytes depend on the linker as well as the compiler. `js/blackhole.wasm` was checked
+with LLD 22.1.6 (the `rust-lld` of Rust 1.97.1), and CI uses that same linker.
+
+`tests/roundtrip.sh` packs a corpus in all three modes with the tool. It then opens every file with
+both the tool and the JavaScript decoder (in node), and checks that each result matches the original
+byte for byte. It also changes one byte at a time, every 97th byte, in two packed files, and checks
+that the tool and node always agree: either both refuse, or both give back the original. The last
+run passed on the Linux machine above. Deno wasn't installed, so it wasn't tested.
+
+The example page was opened in headless Chrome 158 through Playwright. It showed the unpacked text,
+and with a 1,000-byte limit it showed the refusal.
+
+FORMAT.md was tested by handing it to a separate agent, along with packed files and their originals
+and no access to the source. That agent wrote a full decoder in Python from the document alone. It
+opened every test file correctly the first time: fast, dense and max, a tagged join, a hand-made
+untagged join, and empty files. It also refused damaged ones. It reported four places where the
+document was unclear, and all four were fixed. Its test files never used predict `flags = 1`,
+predict context 4, or any copy parameters except `lc 2, lp 0, pb 0`.
+
+## C
+
+There is no C library, because Burxt can't yet export a plain C interface. A Burxt object file
+names its functions `bx.<name>`, which isn't a C identifier. Every object also defines `main`, and
+the runtime only sets itself up inside that `main`. A failed check inside Burxt ends the process.
+A library that a C program links would need four things from the language: export names, a build
+mode with no `main`, an initialisation entry point, and failures returned as values. Those are
+being raised in Burxt itself, rather than worked around here.
+
+## Licence
+
+Black Hole is dual-licensed under the MIT licence ([LICENSE-MIT](LICENSE-MIT)) and the Apache
+License 2.0 ([LICENSE-APACHE](LICENSE-APACHE)), at your option, like Burxt.

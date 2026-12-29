@@ -1,0 +1,63 @@
+# Every push and pull request: the committed decoder and example are what the sources build, vendor/
+# is exactly the Burxt release PIN names, and the tool and the JavaScript decoder round-trip a corpus
+# to the same bytes.
+name: CI
+on:
+  push:
+  pull_request:
+
+env:
+  BURXT_VERSION: "1.13.0"
+  RUST_LLD_TOOLCHAIN: "1.97.1"   # the wasm linker js/blackhole.wasm was checked with (LLD 22.1.6)
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Burxt from its GitHub release, checked against SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          base="https://github.com/andrecorugda/burxt/releases/download/v$BURXT_VERSION"
+          tarball="burxt-$BURXT_VERSION-linux-x86_64.tar.gz"
+          curl -fsSLO "$base/$tarball"
+          curl -fsSLO "$base/SHA256SUMS"
+          grep " $tarball\$" SHA256SUMS | sha256sum -c -
+          tar xzf "$tarball"
+          echo "$RUNNER_TEMP/burxt-$BURXT_VERSION-linux-x86_64" >> "$GITHUB_PATH"
+
+      - name: Install the wasm linker
+        run: |
+          set -euo pipefail
+          rustup toolchain install "$RUST_LLD_TOOLCHAIN" --profile minimal
+          echo "BH_LLD=$(rustc +"$RUST_LLD_TOOLCHAIN" --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld" >> "$GITHUB_ENV"
+
+      - name: Check out Burxt at the pinned tag
+        run: |
+          set -euo pipefail
+          tag="$(sed -n 's/^burxt-tag //p' PIN)"
+          git clone --quiet --depth 1 --branch "$tag" https://github.com/andrecorugda/burxt "$RUNNER_TEMP/burxt-src"
+
+      - name: vendor/ is exactly the pinned Burxt release
+        run: |
+          set -euo pipefail
+          scripts/pin.sh "$RUNNER_TEMP/burxt-src" --check
+
+      - name: The committed decoder and example are what the sources build
+        run: |
+          set -euo pipefail
+          burxt --version
+          scripts/build.sh --check
+
+      - name: Build the tool (and nothing committed changes)
+        run: |
+          set -euo pipefail
+          scripts/build.sh
+          git diff --exit-code
+
+      - name: Round trip through the tool and node
+        run: |
+          set -euo pipefail
+          tests/roundtrip.sh
