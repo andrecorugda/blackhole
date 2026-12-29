@@ -4,7 +4,7 @@
 #     scripts/build-c.sh            writes dist/c/blackhole.o, dist/c/libblackhole.a, dist/c/blackhole.h
 #     scripts/build-c.sh --test     and then runs c/test.c against the command-line tool
 #
-# Needs a Burxt with `burxt build --library` (Burxt's A10.0; not in a release before 1.14.0), a C
+# Needs a Burxt with `burxt build --library` (Burxt's A10.0, released in 1.14.1), a C
 # compiler, and Linux: the C boundary is built and tested only there so far.
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
@@ -19,7 +19,7 @@ trap 'rm -rf "$scratch"' EXIT
 if ! "$burxt" build --library src/c.bx -o dist/c/blackhole.o > "$scratch/log" 2>&1; then
     cat "$scratch/log" >&2
     if grep -q -- "--library\|export" "$scratch/log"; then
-        echo "build-c: this Burxt ($("$burxt" --version | head -1)) cannot build a C library; it needs \`burxt build --library\` (Burxt 1.14.0, or develop from 66849d2, which also holds a loop of calls to flat memory)" >&2
+        echo "build-c: this Burxt ($("$burxt" --version | head -1)) cannot build a C library; it needs \`burxt build --library\` (Burxt 1.14.1 or later, which also holds a loop of calls to flat memory)" >&2
     fi
     exit 1
 fi

@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  BURXT_VERSION: "1.13.0"
+  BURXT_VERSION: "1.14.1"
   RUST_LLD_TOOLCHAIN: "1.97.1"
 
 jobs:
@@ -54,6 +54,8 @@ jobs:
         run: |
           set -euo pipefail
           mkdir release
+          scripts/build-c.sh --test
+          tar -czf release/blackhole-c-linux-x86_64.tar.gz -C dist c
           cp dist/blackhole-linux-x86_64 js/blackhole.wasm js/blackhole.mjs release/
           (cd release && sha256sum * > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" release/* --title "Black Hole ${GITHUB_REF_NAME#v}" --generate-notes

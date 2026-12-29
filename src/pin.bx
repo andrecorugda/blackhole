@@ -1,2 +1,2 @@
 // Written by scripts/build.sh from PIN: the Burxt release vendor/ was copied from.
-const BH_PINNED: String = "Burxt v1.13.0";
+const BH_PINNED: String = "Burxt v1.14.1";

@@ -11,11 +11,10 @@ There are three ways to use it:
 
 | | what | size |
 |---|---|---|
-| **`blackhole`** | a command-line tool: pack, unpack, describe | 206,648 bytes (Linux x86-64) |
-| **`js/`** | the decoder in WebAssembly, plus a JavaScript wrapper with no dependencies, for browsers and node (Deno untested) | 63,481 + 6,624 bytes; 18,701 + 2,689 gzipped |
+| **`blackhole`** | a command-line tool: pack, unpack, describe | 206,688 bytes (Linux x86-64) |
+| **`js/`** | the decoder in WebAssembly, plus a JavaScript wrapper with no dependencies, for browsers and node (Deno untested) | 63,672 + 6,624 bytes; 18,796 + 2,689 gzipped |
 | **`vendor/blackhole.bx`** | the library itself, for Burxt programs | |
-
-A C library is on the `c-library` branch, Linux only. See [C](#c) at the end.
+| **`dist/c/`** (release: `blackhole-c-linux-x86_64.tar.gz`) | a C library: `blackhole.h`, `libblackhole.a`, five functions, Linux only. See [C](#c) | |
 
 The format is specified in [FORMAT.md](FORMAT.md), format version 1, frozen. Someone who had read
 only that document wrote a working decoder from it (see [What was tested](#what-was-tested)).
@@ -23,15 +22,15 @@ only that document wrote a working decoder from it (see [What was tested](#what-
 ## Where it wins, and where it doesn't
 
 These numbers come from `node tests/compare.mjs <files>`, on an Intel Core Ultra 7 155H laptop
-(WSL2, node 20.20), on 2026-12-29. The files are in this repository, so you can run the same
+(WSL2, node 20.20), on 2026-12-30, with the decoder Burxt 1.14.1 builds. The files are in this repository, so you can run the same
 command and check them. Sizes are in bytes. Times are the median decode in node, after warm-up.
 
 | file | bytes | gzip -9 | brotli -q11 | bh fast | bh dense | bh max¹ | brotli ms | bh fast ms |
 |---|---|---|---|---|---|---|---|---|
-| `LICENSE-APACHE` | 11,358 | 3,928 | **3,056** | 3,860 | 3,753 | 3,072 | 0.07 | 2.29 |
-| `vendor/string.bx` | 90,897 | 27,220 | 23,086 | 24,753 | 24,082 | **19,123** | 0.30 | 4.16 |
-| `vendor/blackhole.bx` | 196,254 | 42,446 | 34,416 | 35,421 | 34,639 | **26,481** | 0.48 | 5.92 |
-| `js/blackhole.wasm` | 63,481 | 18,992 | 15,178 | 14,484 | 14,058 | **12,675** | 0.20 | 3.61 |
+| `LICENSE-APACHE` | 11,358 | 3,928 | **3,056** | 3,860 | 3,753 | 3,072 | 0.08 | 1.90 |
+| `vendor/string.bx` | 90,897 | 27,220 | 23,086 | 24,753 | 24,082 | **19,123** | 0.32 | 4.10 |
+| `vendor/blackhole.bx` | 196,254 | 42,446 | 34,416 | 35,421 | 34,639 | **26,481** | 0.43 | 5.78 |
+| `js/blackhole.wasm` | 63,672 | 19,082 | 15,242 | 14,544 | 14,109 | **12,734** | 0.19 | 3.66 |
 
 ¹ Only the native tool opens max files, not the browser decoder. Packing max is slow and needs a
 lot of memory: `vendor/blackhole.bx` took 17.7 s and 2.2 GB to pack, and 0.62 s to unpack. Packing
@@ -52,7 +51,7 @@ comet's `web/playground.wasm`, 923,125 bytes. Brotli -q11 gives 154,124 bytes, B
   file helps only when the bytes it saves take longer to download than the extra decode time. For
   the 923 KB module above, fast saves 21,251 bytes and costs about 28 ms more to decode:
   21,251 × 8 bits ÷ 0.028 s ≈ 6 Mbit/s. On connections slower than that, Black Hole arrives first;
-  on faster ones, brotli does. On a first visit the page must also download the decoder (18,701
+  on faster ones, brotli does. On a first visit the page must also download the decoder (18,796
   bytes gzipped) and compile it, which cancels most of the saving.
 
 **Where Black Hole wins:**
@@ -159,7 +158,7 @@ match blackhole_unpack_any(packed, 268435456) {                // limit in bytes
 
 A change to Black Hole is made in Burxt, released there, then pinned here again.
 
-The current pin is Burxt `v1.13.0` (commit `aa191ea9`). `blackhole --version` prints it.
+The current pin is Burxt `v1.14.1` (commit `43d6c4a7`). `blackhole --version` prints it.
 
 ## What was tested
 
@@ -191,13 +190,12 @@ predict context 4, or any copy parameters except `lc 2, lp 0, pb 0`.
 
 ## C
 
-On this branch (`c-library`), and only on Linux: `c/blackhole.h` declares five functions over the
-decoder and packer, built from `src/c.bx` with `burxt build --library` (Burxt's spec A10.0). That
-feature is on Burxt's develop branch and not yet in a release (the first will be 1.14.0), so
-building it needs a compiler built from Burxt develop.
+Linux only, for now: `c/blackhole.h` declares five functions over the decoder and packer, built
+from `src/c.bx` with `burxt build --library` (Burxt's spec A10.0, released in Burxt 1.14.1). Each
+release attaches it prebuilt, and CI builds and tests it on every push.
 
 ```sh
-BURXT=/path/to/burxt-develop scripts/build-c.sh --test   # dist/c/blackhole.o, libblackhole.a, blackhole.h
+scripts/build-c.sh --test   # dist/c/blackhole.o, libblackhole.a, blackhole.h
 cc -O2 your.c -Ldist/c -lblackhole -lpthread
 ```
 
@@ -224,7 +222,8 @@ int64_t packed = bh_pack(data, len, BH_FAST, buf, cap);
   its original. It also checks the refusals: a limit one byte too small, a buffer one byte too
   small, every 97th byte damaged, NULL with a length, and a file that isn't Black Hole.
 
-**Memory across calls**, measured on 2026-12-29 with Burxt develop `66849d2`: resident memory of a
+**Memory across calls**, measured on 2026-12-29 with Burxt develop `66849d2`, the fix released in
+Burxt 1.14.1: resident memory of a
 C host after 1 call, then after 20 (200 for the refusal loop).
 
 | what the host does | after 1 call | after 20 calls |

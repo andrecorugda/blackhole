@@ -21,7 +21,7 @@ use "std/option.bx";
 use "std/string.bx";
 use "pin.bx";
 
-const VERSION: String = "0.1.0";
+const VERSION: String = "0.2.0";
 const USAGE: String = "usage:\n  blackhole pack [--fast | --dense | --max] <in> <out>\n  blackhole unpack [--memory <bytes>] <in> <out>\n  blackhole info <file>\n  blackhole --version";
 // 2 GiB of real memory unless the caller says otherwise: enough for every fast and dense file up to
 // a few hundred megabytes, and for max files of a few megabytes.

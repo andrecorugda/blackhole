@@ -7,7 +7,7 @@ on:
   pull_request:
 
 env:
-  BURXT_VERSION: "1.13.0"
+  BURXT_VERSION: "1.14.1"
   RUST_LLD_TOOLCHAIN: "1.97.1"   # the wasm linker js/blackhole.wasm was checked with (LLD 22.1.6)
 
 jobs:
@@ -61,3 +61,8 @@ jobs:
         run: |
           set -euo pipefail
           tests/roundtrip.sh
+
+      - name: The C library builds and passes its test
+        run: |
+          set -euo pipefail
+          scripts/build-c.sh --test

@@ -637,7 +637,7 @@ chain is needed; or, when the output is complete, any region's cursor is not exa
 ## 11. Two decoder profiles
 
 The **full** profile opens every file above. The **small** profile is what a browser ships
-(`js/blackhole.wasm`, 63,481 bytes) and opens:
+(`js/blackhole.wasm`, 63,672 bytes as Burxt 1.14.1 builds it) and opens:
 
 - mode 0 or 1 (it refuses mode 2 by its byte, naming the full decoder);
 - blocks 0 stored, 1 copy and 3 tagged join, each node with exactly one input;
