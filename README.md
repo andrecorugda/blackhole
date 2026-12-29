@@ -224,19 +224,21 @@ int64_t packed = bh_pack(data, len, BH_FAST, buf, cap);
   its original. It also checks the refusals: a limit one byte too small, a buffer one byte too
   small, every 97th byte damaged, NULL with a length, and a file that isn't Black Hole.
 
-**Measured on 2026-12-29, and not fixed here: memory taken by some calls is not given back.**
+**Memory across calls**, measured on 2026-12-29 with Burxt develop `66849d2`: resident memory of a
+C host after 1 call, then after 20 (200 for the refusal loop).
 
-| what the host does | resident memory after 1, then 20 calls |
-|---|---|
-| unpacks a fast 923 KB file | +3.9 MB, then +3.9 MB (flat) |
-| unpacks a dense 91 KB file | +13 MB, then +13 MB (flat) |
-| unpacks a max 91 KB file | +59 MB, then +1.0 GB (about 50 MB a call) |
-| refuses a damaged fast file, every other call | +0.5 MB, then +37 MB after 200 calls |
+| what the host does | after 1 call | after 20 calls |
+|---|---|---|
+| unpacks a fast 923 KB file | +3.7 MB | +3.7 MB |
+| unpacks a dense 91 KB file | +13 MB | +13 MB |
+| unpacks a max 91 KB file | +59 MB | +59 MB |
+| refuses a damaged fast file, every other call | +0.3 MB | +0.3 MB after 200 calls |
 
-The same growth shows up in a ten-line Burxt library that allocates a 3-million-element array in an
-exported call, with nothing from Black Hole in it. So it is Burxt's runtime, not this library, and
-it is being raised there. Until then: a long-running host should open max files in a separate
-process. Fast and dense files are safe to open in a loop.
+All four stay flat. Before Burxt's fix (develop `e0d3f79`), the max row grew by about 50 MB a call
+and the refusal row reached +37 MB. The cause was Burxt's runtime, not this library: an oversized
+chunk's slot was overwritten on every call, and a failed call never rewound. The whole C test peaked
+at 466 MB resident after the fix, against 5.3 GB before it.
+
 ## Licence
 
 Black Hole is dual-licensed under the MIT licence ([LICENSE-MIT](LICENSE-MIT)) and the Apache
