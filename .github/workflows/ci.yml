@@ -66,3 +66,45 @@ jobs:
         run: |
           set -euo pipefail
           scripts/build-c.sh --test
+
+  # The command-line tool on Windows: Burxt's own installer from the pinned tag, against the release
+  # zip checked here first, then the same round trip as on Linux, from Git Bash. The browser decoder
+  # is checked on Linux only: its bytes depend on the linker, which is pinned there.
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Burxt from its GitHub release, checked against SHA256SUMS
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+          $tag = (Select-String -Path PIN -Pattern '^burxt-tag (.+)$').Matches[0].Groups[1].Value
+          $base = "https://github.com/andrecorugda/burxt/releases/download/$tag"
+          Invoke-WebRequest "$base/burxt-windows-x86_64.zip" -OutFile "$env:RUNNER_TEMP\burxt.zip"
+          Invoke-WebRequest "$base/SHA256SUMS" -OutFile "$env:RUNNER_TEMP\SHA256SUMS"
+          $want = ((Get-Content "$env:RUNNER_TEMP\SHA256SUMS") | Where-Object { $_ -match ' burxt-windows-x86_64\.zip$' }).Split(' ')[0]
+          $got = (Get-FileHash "$env:RUNNER_TEMP\burxt.zip" -Algorithm SHA256).Hash.ToLower()
+          if ($got -ne $want) { throw "burxt-windows-x86_64.zip: sha256 $got, SHA256SUMS says $want" }
+          Invoke-WebRequest "https://raw.githubusercontent.com/andrecorugda/burxt/$tag/docs/install.ps1" -OutFile "$env:RUNNER_TEMP\install.ps1"
+          & "$env:RUNNER_TEMP\install.ps1" -Package "$env:RUNNER_TEMP\burxt.zip" -NoGit
+          $bin = "$env:LOCALAPPDATA\Programs\Burxt\burxt\bin"
+          if (-not (Test-Path "$bin\burxt.exe")) { throw "no burxt.exe in $bin" }
+          Add-Content $env:GITHUB_PATH $bin
+
+      - name: Build the tool and run the round trip
+        shell: bash
+        run: |
+          set -euo pipefail
+          burxt --version
+          # The round trip writes its corpus with python3; Windows names it python.
+          mkdir -p "$RUNNER_TEMP/shim"
+          printf '#!/bin/sh\nexec python "$@"\n' > "$RUNNER_TEMP/shim/python3"
+          chmod +x "$RUNNER_TEMP/shim/python3"
+          export PATH="$RUNNER_TEMP/shim:$PATH"
+          mkdir -p dist
+          BURXT_LIB="$PWD/vendor" burxt build src/cli.bx -o dist/blackhole-windows-x86_64.exe
+          ls -l dist/
+          dist/blackhole-windows-x86_64.exe --version
+          tests/roundtrip.sh
