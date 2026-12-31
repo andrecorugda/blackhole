@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 env:
-  BURXT_VERSION: "1.14.2"
+  BURXT_VERSION: "1.14.3"
   RUST_LLD_TOOLCHAIN: "1.97.1"
 
 jobs:

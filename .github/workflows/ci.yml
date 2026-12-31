@@ -7,7 +7,7 @@ on:
   pull_request:
 
 env:
-  BURXT_VERSION: "1.14.2"
+  BURXT_VERSION: "1.14.3"
   RUST_LLD_TOOLCHAIN: "1.97.1"   # the wasm linker js/blackhole.wasm was checked with (LLD 22.1.6)
 
 jobs:
