@@ -11,7 +11,7 @@ There are three ways to use it:
 
 | | what | size |
 |---|---|---|
-| **`blackhole`** | a command-line tool: pack, unpack, describe | 206,688 bytes (Linux x86-64) |
+| **`blackhole`** | a command-line tool: pack, unpack, describe, for Linux and Windows | 206,688 bytes (Linux x86-64) |
 | **`js/`** | the decoder in WebAssembly, plus a JavaScript wrapper with no dependencies, for browsers and node (Deno untested) | 63,672 + 6,624 bytes; 18,796 + 2,689 gzipped |
 | **`vendor/blackhole.bx`** | the library itself, for Burxt programs | |
 | **`dist/c/`** (release: `blackhole-c-linux-x86_64.tar.gz`) | a C library: `blackhole.h`, `libblackhole.a`, five functions, Linux only. See [C](#c) | |
@@ -65,20 +65,22 @@ comet's `web/playground.wasm`, 923,125 bytes. Brotli -q11 gives 154,124 bytes, B
 
 ## Install
 
-The command-line tool for Linux x86-64 is `dist/blackhole-linux-x86_64` (built by
-`scripts/build.sh`). Copy it onto your PATH as `blackhole`.
+Each release attaches the command-line tool for **Linux x86-64** (`blackhole-linux-x86_64`) and
+**Windows x86-64** (`blackhole-windows-x86_64.exe`). Copy it onto your PATH as `blackhole`, or
+`blackhole.exe` on Windows. Neither needs Burxt installed.
 
-**Other systems.** Black Hole is plain Burxt, so the tool builds anywhere Burxt runs. Install Burxt
-1.13.0 or later ([Linux, macOS, Windows](https://burxt-lang.org/install/)), then, in this
-repository:
+**Building it yourself.** Black Hole is plain Burxt, so the tool builds anywhere Burxt runs. Install
+Burxt ([Linux, macOS, Windows](https://burxt-lang.org/install/)): 1.13.0 or later on Linux, 1.14.3
+or later on Windows, where earlier releases could not link `std/os.bx` and read files in text mode,
+which damaged binary data. Then, in this repository:
 
 ```sh
 BURXT_LIB="$PWD/vendor" burxt build src/cli.bx -o blackhole      # blackhole.exe on Windows
 ```
 
-Only Linux x86-64 has been built and tested so far. The macOS and Windows builds are untested, and
-this repository ships no binaries for them. `scripts/build.sh` needs bash and avoids GNU-only
-tools, but has only been run on Linux; the single command above needs nothing but Burxt.
+Linux x86-64 and Windows x86-64 are built and tested in CI. macOS is untested, and this repository
+ships no binary for it. `scripts/build.sh` needs bash and avoids GNU-only tools, but has only been
+run on Linux; the single command above needs nothing but Burxt.
 
 **JavaScript.** Copy `js/blackhole.mjs` and `js/blackhole.wasm` into one folder. The wrapper finds
 the decoder beside itself.
@@ -164,10 +166,11 @@ The current pin is Burxt `v1.14.3` (commit `e2db8ffc`). `blackhole --version` pr
 
 CI (`.github/workflows/ci.yml`) installs Burxt from its GitHub release, checked against the
 release's `SHA256SUMS`. It runs `scripts/pin.sh --check` against Burxt at the pinned tag,
-`scripts/build.sh --check`, and the round trip below. The release workflow
-(`.github/workflows/release.yml`) does the same on a `v*` tag, then attaches the Linux tool, the
-decoder and the wrapper, with their SHA-256 sums. It builds no macOS or Windows tool, since neither
-has been built in CI yet.
+`scripts/build.sh --check`, and the round trip below. A second job builds the tool on Windows with
+Burxt's own installer and runs the same round trip there, from Git Bash. The release workflow
+(`.github/workflows/release.yml`) does all of it on a `v*` tag, then attaches the Linux and Windows
+tools, the C library, the decoder and the wrapper, with their SHA-256 sums. It builds no macOS tool,
+since none has been built in CI yet.
 
 The decoder's bytes depend on the linker as well as the compiler. `js/blackhole.wasm` was checked
 with LLD 22.1.6 (the `rust-lld` of Rust 1.97.1), and CI uses that same linker.
