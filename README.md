@@ -22,7 +22,7 @@ only that document wrote a working decoder from it (see [What was tested](#what-
 ## Where it wins, and where it doesn't
 
 These numbers come from `node tests/compare.mjs <files>`, on an Intel Core Ultra 7 155H laptop
-(WSL2, node 20.20), on 2026-12-30, with the decoder Burxt 1.14.1 builds. The files are in this repository, so you can run the same
+(WSL2, node 20.20), on 2026-12-30, with the decoder Burxt 1.14.1 and 1.14.2 build (the same bytes). The files are in this repository, so you can run the same
 command and check them. Sizes are in bytes. Times are the median decode in node, after warm-up.
 
 | file | bytes | gzip -9 | brotli -q11 | bh fast | bh dense | bh max¹ | brotli ms | bh fast ms |
@@ -158,7 +158,7 @@ match blackhole_unpack_any(packed, 268435456) {                // limit in bytes
 
 A change to Black Hole is made in Burxt, released there, then pinned here again.
 
-The current pin is Burxt `v1.14.1` (commit `43d6c4a7`). `blackhole --version` prints it.
+The current pin is Burxt `v1.14.2` (commit `31e86b73`). `blackhole --version` prints it.
 
 ## What was tested
 
